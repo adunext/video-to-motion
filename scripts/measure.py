@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure a finished video: size, length, cuts and shot lengths, plus one picture per shot.
 Needs ffmpeg and ffprobe on PATH. Cuts are found from picture change only: check them against shots.jpg."""
-import argparse, json, math, os, re, subprocess, sys
+import argparse, json, math, os, re, subprocess, sys, tempfile
 
 
 def run(cmd):
@@ -38,15 +38,17 @@ def main():
         shots.append({"n": n, "start": round(s, 3), "end": round(e, 3), "dur": round(d, 3),
                       "pace": "quick" if d < 2 else "hold" if d > 6 else "mid", "role": "", "note": ""})
     os.makedirs(a.out, exist_ok=True)
-    thumbs = os.path.join(a.out, "shots")
-    os.makedirs(thumbs, exist_ok=True)
-    for s in shots:
-        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s['start'] + min(0.2, s['dur'] / 2):.3f}", "-i", src,
-             "-frames:v", "1", "-vf", "scale=240:320:force_original_aspect_ratio=decrease,pad=240:320:(ow-iw)/2:(oh-ih)/2",
-             os.path.join(thumbs, f"{s['n']:04d}.jpg")])
-    cols = min(8, len(shots))
-    run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", os.path.join(thumbs, "%04d.jpg"),
-         "-frames:v", "1", "-vf", f"tile={cols}x{math.ceil(len(shots) / cols)}:padding=4", os.path.join(a.out, "shots.jpg")])
+    # Use only this run's thumbnails; older frames must not enter the contact sheet.
+    with tempfile.TemporaryDirectory(prefix=".shots-", dir=a.out) as thumbs:
+        for s in shots:
+            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s['start'] + min(0.2, s['dur'] / 2):.3f}", "-i", src,
+                 "-frames:v", "1", "-vf", "scale=240:320:force_original_aspect_ratio=decrease,pad=240:320:(ow-iw)/2:(oh-ih)/2",
+                 os.path.join(thumbs, f"{s['n']:04d}.jpg")])
+        cols = min(8, len(shots))
+        grid = f"tile={cols}x{math.ceil(len(shots) / cols)}:nb_frames={len(shots)}:padding=4"
+        run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", os.path.join(thumbs, "%04d.jpg"),
+             "-frames:v", "1", "-vf", grid, os.path.join(thumbs, "sheet.jpg")])
+        os.replace(os.path.join(thumbs, "sheet.jpg"), os.path.join(a.out, "shots.jpg"))
     data = {"source": {"file": os.path.basename(src), "duration": round(dur, 3), "width": v["width"], "height": v["height"],
                        "fps": round(num / den, 3) if den else None},
             "shots": shots, "sections": [], "slots": [], "questions": []}

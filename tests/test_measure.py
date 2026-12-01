@@ -47,6 +47,43 @@ class MeasureTests(unittest.TestCase):
             self.assertTrue((legacy / "0011.jpg").is_file())
             self.assertFalse(list(output.glob(".shots-*")))
 
+    def test_blueprint_dimensions_follow_display_rotation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for width, height in [(160, 120), (120, 160)]:
+                source = root / f"{width}x{height}.mp4"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                f"color=red:s={width}x{height}:d=1", "-c:v", "mpeg4",
+                                str(source)], check=True)
+                self.assertEqual(self.dimensions(source, root / "base"), (width, height))
+
+            for angle, expected in [(90, (120, 160)), (-90, (120, 160)), (180, (160, 120))]:
+                plain = str(root / "160x120.mp4")
+                tagged = root / f"rotated-{angle}.mp4"
+                command = ["ffmpeg", "-v", "error", "-display_rotation", str(angle),
+                           "-i", plain, "-c", "copy", str(tagged)]
+                result = subprocess.run(command, capture_output=True, text=True)
+                if result.returncode != 0:
+                    if "Unrecognized option" not in result.stderr:
+                        self.fail(result.stderr)
+                    # Older FFmpeg releases wrote the display matrix via rotate metadata.
+                    subprocess.run(["ffmpeg", "-v", "error", "-i", plain, "-c", "copy",
+                                    "-metadata:s:v:0", f"rotate={angle}", str(tagged)], check=True)
+                probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                                 "-show_streams", "-of", "json", str(tagged)])
+                stream = json.loads(probe)["streams"][0]
+                rotations = [row["rotation"] for row in stream.get("side_data_list", []) if "rotation" in row]
+                rotations.append(stream.get("tags", {}).get("rotate", "0"))
+                self.assertTrue(any(float(value) % 360 == angle % 360 for value in rotations))
+                with self.subTest(angle=angle):
+                    self.assertEqual(self.dimensions(tagged, root / "tagged"), expected)
+
+    @classmethod
+    def dimensions(cls, source, output):
+        cls.measure(source, output)
+        data = json.loads((output / "blueprint.json").read_text(encoding="utf-8"))["source"]
+        return data["width"], data["height"]
+
     @staticmethod
     def make_video(path, n, colors):
         # One second per color. RGB input creates strong, deterministic scene cuts.

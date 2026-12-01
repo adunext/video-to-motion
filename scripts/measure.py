@@ -11,6 +11,24 @@ def run(cmd):
     return p
 
 
+def display_size(stream):
+    """Apply a quarter-turn display matrix, matching FFmpeg's thumbnail orientation."""
+    width, height = stream["width"], stream["height"]
+    # Modern FFprobe exposes a display matrix; some older builds expose rotate as a tag.
+    rotations = [data.get("rotation") for data in stream.get("side_data_list", [])]
+    rotations.append(stream.get("tags", {}).get("rotate"))
+    for value in rotations:
+        try:
+            rotation = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(rotation):
+            if abs(rotation % 180 - 90) <= 1:
+                return height, width
+            break
+    return width, height
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("video")
@@ -22,8 +40,9 @@ def main():
     if not os.path.isfile(src):
         sys.exit(f"no such file: {a.video}")
     info = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                           "stream=width,height,avg_frame_rate:format=duration", "-of", "json", src]).stdout)
+                           "stream=width,height,avg_frame_rate:stream_side_data=rotation:stream_tags=rotate:format=duration", "-of", "json", src]).stdout)
     v, dur = info["streams"][0], float(info["format"]["duration"])
+    width, height = display_size(v)
     num, den = (int(x) for x in v["avg_frame_rate"].split("/"))
     log = run(["ffmpeg", "-hide_banner", "-nostats", "-i", src, "-an", "-vf",
                f"scale=320:-2,select='gt(scene,{a.threshold})',showinfo", "-f", "null", "-"]).stderr
@@ -49,7 +68,7 @@ def main():
         run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", os.path.join(thumbs, "%04d.jpg"),
              "-frames:v", "1", "-vf", grid, os.path.join(thumbs, "sheet.jpg")])
         os.replace(os.path.join(thumbs, "sheet.jpg"), os.path.join(a.out, "shots.jpg"))
-    data = {"source": {"file": os.path.basename(src), "duration": round(dur, 3), "width": v["width"], "height": v["height"],
+    data = {"source": {"file": os.path.basename(src), "duration": round(dur, 3), "width": width, "height": height,
                        "fps": round(num / den, 3) if den else None},
             "shots": shots, "sections": [], "slots": [], "questions": []}
     with open(os.path.join(a.out, "blueprint.json"), "w", encoding="utf-8") as f:

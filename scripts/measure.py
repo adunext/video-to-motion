@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Measure a finished video: size, length, cuts and shot lengths, plus one picture per shot.
+Needs ffmpeg and ffprobe on PATH. Cuts are found from picture change only: check them against shots.jpg."""
+import argparse, json, math, os, re, subprocess, sys
+
+
+def run(cmd):
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    if p.returncode:
+        sys.exit(f"{cmd[0]} failed:\n{p.stderr[-800:]}")
+    return p
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("video")
+    ap.add_argument("--out", default="blueprint")
+    ap.add_argument("--threshold", type=float, default=0.3, help="picture change that counts as a cut (0-1)")
+    ap.add_argument("--min-shot", type=float, default=0.25, help="shortest shot in seconds")
+    a = ap.parse_args()
+    src = os.path.abspath(a.video)
+    if not os.path.isfile(src):
+        sys.exit(f"no such file: {a.video}")
+    info = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=width,height,avg_frame_rate:format=duration", "-of", "json", src]).stdout)
+    v, dur = info["streams"][0], float(info["format"]["duration"])
+    num, den = (int(x) for x in v["avg_frame_rate"].split("/"))
+    log = run(["ffmpeg", "-hide_banner", "-nostats", "-i", src, "-an", "-vf",
+               f"scale=320:-2,select='gt(scene,{a.threshold})',showinfo", "-f", "null", "-"]).stderr
+    marks = [0.0]
+    for t in (float(x) for x in re.findall(r"pts_time:([0-9.]+)", log)):
+        if t - marks[-1] >= a.min_shot and dur - t >= a.min_shot:
+            marks.append(t)
+    marks.append(dur)
+    shots = []
+    for n, (s, e) in enumerate(zip(marks, marks[1:]), 1):
+        d = e - s
+        shots.append({"n": n, "start": round(s, 3), "end": round(e, 3), "dur": round(d, 3),
+                      "pace": "quick" if d < 2 else "hold" if d > 6 else "mid", "role": "", "note": ""})
+    os.makedirs(a.out, exist_ok=True)
+    thumbs = os.path.join(a.out, "shots")
+    os.makedirs(thumbs, exist_ok=True)
+    for s in shots:
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s['start'] + min(0.2, s['dur'] / 2):.3f}", "-i", src,
+             "-frames:v", "1", "-vf", "scale=240:320:force_original_aspect_ratio=decrease,pad=240:320:(ow-iw)/2:(oh-ih)/2",
+             os.path.join(thumbs, f"{s['n']:04d}.jpg")])
+    cols = min(8, len(shots))
+    run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", os.path.join(thumbs, "%04d.jpg"),
+         "-frames:v", "1", "-vf", f"tile={cols}x{math.ceil(len(shots) / cols)}:padding=4", os.path.join(a.out, "shots.jpg")])
+    data = {"source": {"file": os.path.basename(src), "duration": round(dur, 3), "width": v["width"], "height": v["height"],
+                       "fps": round(num / den, 3) if den else None},
+            "shots": shots, "sections": [], "slots": [], "questions": []}
+    with open(os.path.join(a.out, "blueprint.json"), "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    c = {k: sum(s["pace"] == k for s in shots) for k in ("quick", "mid", "hold")}
+    print(f"{len(shots)} shots in {dur:.1f}s · quick {c['quick']} · mid {c['mid']} · hold {c['hold']}")
+    print(f"-> {os.path.join(a.out, 'blueprint.json')} and shots.jpg")
+
+
+if __name__ == "__main__":
+    main()

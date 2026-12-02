@@ -78,6 +78,44 @@ class MeasureTests(unittest.TestCase):
                 with self.subTest(angle=angle):
                     self.assertEqual(self.dimensions(tagged, root / "tagged"), expected)
 
+    def test_multitrack_geometry_cuts_and_thumbnails_use_first_video(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "tracks.mp4", root / "blueprint"
+            # Put audio at stream index 0, so video ordinal zero is not absolute index zero.
+            # The larger track has a deliberate scene change; the first video is solid red.
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=d=2",
+                            "-f", "lavfi", "-i", "color=red:s=120x160:r=10:d=2",
+                            "-f", "lavfi", "-i", "color=white:s=320x240:r=12:d=1",
+                            "-f", "lavfi", "-i", "color=black:s=320x240:r=12:d=1",
+                            "-filter_complex", "[2:v][3:v]concat=n=2:v=1:a=0[larger]",
+                            "-map", "0:a", "-map", "1:v", "-map", "[larger]",
+                            "-disposition:v:0", "0", "-disposition:v:1", "default",
+                            "-c:a", "aac", "-c:v", "mpeg4", str(source)], check=True)
+            self.measure(source, output)
+            data = json.loads((output / "blueprint.json").read_text(encoding="utf-8"))
+            video = data["source"]
+            self.assertEqual((video["width"], video["height"], video["fps"]), (120, 160, 10))
+            self.assertEqual(len(data["shots"]), 1)
+            red, green, blue = self.cell(output, 1)
+            self.assertGreater(red, 220)
+            self.assertLess(max(green, blue), 30)
+
+    def test_cover_art_is_not_a_measurable_video_track(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cover, source, output = root / "cover.jpg", root / "audio.m4a", root / "blueprint"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=320x240",
+                            "-frames:v", "1", str(cover)], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=d=1",
+                            "-i", str(cover), "-map", "0:a", "-map", "1:v", "-c:a", "aac",
+                            "-c:v", "copy", "-disposition:v:0", "attached_pic", str(source)], check=True)
+            result = subprocess.run([sys.executable, str(MEASURE), str(source), "--out", str(output)],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no video stream (excluding cover art)", result.stderr)
+            self.assertFalse(output.exists())
+
     @classmethod
     def dimensions(cls, source, output):
         cls.measure(source, output)

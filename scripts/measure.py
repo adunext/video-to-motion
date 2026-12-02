@@ -39,12 +39,15 @@ def main():
     src = os.path.abspath(a.video)
     if not os.path.isfile(src):
         sys.exit(f"no such file: {a.video}")
-    info = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                           "stream=width,height,avg_frame_rate:stream_side_data=rotation:stream_tags=rotate:format=duration", "-of", "json", src]).stdout)
+    info = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
+                           "stream=index,width,height,avg_frame_rate:stream_side_data=rotation:stream_tags=rotate:format=duration", "-of", "json", src]).stdout)
+    if not info.get("streams"):
+        sys.exit("no video stream (excluding cover art)")
     v, dur = info["streams"][0], float(info["format"]["duration"])
+    video_map = f"0:{v['index']}"
     width, height = display_size(v)
     num, den = (int(x) for x in v["avg_frame_rate"].split("/"))
-    log = run(["ffmpeg", "-hide_banner", "-nostats", "-i", src, "-an", "-vf",
+    log = run(["ffmpeg", "-hide_banner", "-nostats", "-i", src, "-map", video_map, "-vf",
                f"scale=320:-2,select='gt(scene,{a.threshold})',showinfo", "-f", "null", "-"]).stderr
     marks = [0.0]
     for t in (float(x) for x in re.findall(r"pts_time:([0-9.]+)", log)):
@@ -61,7 +64,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".shots-", dir=a.out) as thumbs:
         for s in shots:
             run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s['start'] + min(0.2, s['dur'] / 2):.3f}", "-i", src,
-                 "-frames:v", "1", "-vf", "scale=240:320:force_original_aspect_ratio=decrease,pad=240:320:(ow-iw)/2:(oh-ih)/2",
+                 "-map", video_map, "-frames:v", "1", "-vf", "scale=240:320:force_original_aspect_ratio=decrease,pad=240:320:(ow-iw)/2:(oh-ih)/2",
                  os.path.join(thumbs, f"{s['n']:04d}.jpg")])
         cols = min(8, len(shots))
         grid = f"tile={cols}x{math.ceil(len(shots) / cols)}:nb_frames={len(shots)}:padding=4"

@@ -50,9 +50,13 @@ def main():
     log = run(["ffmpeg", "-hide_banner", "-nostats", "-i", src, "-map", video_map, "-vf",
                f"scale=320:-2,select='gt(scene,{a.threshold})',showinfo", "-f", "null", "-"]).stderr
     marks = [0.0]
-    for t in (float(x) for x in re.findall(r"pts_time:([0-9.]+)", log)):
+    # Keep each accepted cut's integer PTS for exact frame selection below.
+    cut_pts = []
+    for pts, timestamp in re.findall(r"\bpts:\s*(-?\d+)\s+pts_time:(\S+)", log):
+        t = float(timestamp)
         if t - marks[-1] >= a.min_shot and dur - t >= a.min_shot:
             marks.append(t)
+            cut_pts.append(int(pts))
     marks.append(dur)
     shots = []
     for n, (s, e) in enumerate(zip(marks, marks[1:]), 1):
@@ -62,10 +66,19 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     # Use only this run's thumbnails; older frames must not enter the contact sheet.
     with tempfile.TemporaryDirectory(prefix=".shots-", dir=a.out) as thumbs:
-        for s in shots:
-            run(["ffmpeg", "-v", "error", "-y", "-ss", f"{s['start'] + min(0.2, s['dur'] / 2):.3f}", "-i", src,
-                 "-map", video_map, "-frames:v", "1", "-vf", "scale=240:320:force_original_aspect_ratio=decrease,pad=240:320:(ow-iw)/2:(oh-ih)/2",
-                 os.path.join(thumbs, f"{s['n']:04d}.jpg")])
+        # Decode in presentation order. An accurate seek *inside* a held frame
+        # can skip it and return the next shot (or no frame on the final shot).
+        # Select the first decoded frame and the exact frames that started cuts.
+        select = "+".join(["eq(n,0)", *(f"eq(pts,{pts})" for pts in cut_pts)])
+        filters = os.path.join(thumbs, "frames.filter")
+        with open(filters, "w", encoding="ascii") as f:
+            f.write(f"select='{select}',scale=240:320:force_original_aspect_ratio=decrease,"
+                    "pad=240:320:(ow-iw)/2:(oh-ih)/2")
+        run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", video_map,
+             "-filter_script:v", filters, "-vsync", "0", "-frames:v", str(len(shots)),
+             os.path.join(thumbs, "%04d.jpg")])
+        if any(not os.path.isfile(os.path.join(thumbs, f"{s['n']:04d}.jpg")) for s in shots):
+            sys.exit("could not extract one thumbnail for each measured shot")
         cols = min(8, len(shots))
         grid = f"tile={cols}x{math.ceil(len(shots) / cols)}:nb_frames={len(shots)}:padding=4"
         run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", os.path.join(thumbs, "%04d.jpg"),

@@ -116,6 +116,28 @@ class MeasureTests(unittest.TestCase):
             self.assertIn("no video stream (excluding cover art)", result.stderr)
             self.assertFalse(output.exists())
 
+    def test_single_held_frame_has_a_thumbnail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "held.mp4", root / "blueprint"
+            self.make_video(source, 1, ((255, 0, 0),), rate=1)
+            self.measure(source, output)
+            self.assertEqual([(s["start"], s["end"]) for s in self.shots(output)], [(0, 1)])
+            red, green, blue = self.cell(output, 1)
+            self.assertGreater(red, 220)
+            self.assertLess(max(green, blue), 30)
+
+    def test_low_rate_tiles_follow_their_own_cut_frames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "held-cut.mp4", root / "blueprint"
+            self.make_video(source, 2, ((255, 255, 255), (0, 0, 0)), rate=1)
+            self.measure(source, output)
+            self.assertEqual([(s["start"], s["end"]) for s in self.shots(output)],
+                             [(0, 1), (1, 2)])
+            self.assertGreater(min(self.cell(output, 1)), 220)
+            self.assertLess(max(self.cell(output, 2)), 30)
+
     @classmethod
     def dimensions(cls, source, output):
         cls.measure(source, output)
@@ -123,9 +145,9 @@ class MeasureTests(unittest.TestCase):
         return data["width"], data["height"]
 
     @staticmethod
-    def make_video(path, n, colors):
+    def make_video(path, n, colors, rate=10):
         # One second per color. RGB input creates strong, deterministic scene cuts.
-        w, h, rate = 120, 160, 10
+        w, h = 120, 160
         frames = b"".join(bytes(colors[i % 2]) * (w * h * rate) for i in range(n))
         subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                         "-s", f"{w}x{h}", "-r", str(rate), "-i", "-", "-c:v", "mpeg4",

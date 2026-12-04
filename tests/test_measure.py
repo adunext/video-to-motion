@@ -60,15 +60,7 @@ class MeasureTests(unittest.TestCase):
             for angle, expected in [(90, (120, 160)), (-90, (120, 160)), (180, (160, 120))]:
                 plain = str(root / "160x120.mp4")
                 tagged = root / f"rotated-{angle}.mp4"
-                command = ["ffmpeg", "-v", "error", "-display_rotation", str(angle),
-                           "-i", plain, "-c", "copy", str(tagged)]
-                result = subprocess.run(command, capture_output=True, text=True)
-                if result.returncode != 0:
-                    if "Unrecognized option" not in result.stderr:
-                        self.fail(result.stderr)
-                    # Older FFmpeg releases wrote the display matrix via rotate metadata.
-                    subprocess.run(["ffmpeg", "-v", "error", "-i", plain, "-c", "copy",
-                                    "-metadata:s:v:0", f"rotate={angle}", str(tagged)], check=True)
+                self.rotate_video(plain, tagged, angle)
                 probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
                                                  "-show_streams", "-of", "json", str(tagged)])
                 stream = json.loads(probe)["streams"][0]
@@ -77,6 +69,42 @@ class MeasureTests(unittest.TestCase):
                 self.assertTrue(any(float(value) % 360 == angle % 360 for value in rotations))
                 with self.subTest(angle=angle):
                     self.assertEqual(self.dimensions(tagged, root / "tagged"), expected)
+
+    def test_contact_sheet_fits_display_aspect_not_stored_pixels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            square, wide, rotated = (root / f"{name}.mp4"
+                                     for name in ("square", "wide", "rotated"))
+            for source, sar in [(square, "1/1"), (wide, "32/27")]:
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                "color=red:s=720x480:r=1:d=1", "-vf",
+                                f"drawbox=x=0:y=0:w=96:h=ih:color=yellow:t=fill,setsar={sar}",
+                                "-c:v", "mpeg4", str(source)], check=True)
+            self.rotate_video(wide, rotated, 90)
+            for source, tile, dims in [(square, (240, 160), (720, 480)),
+                                       (wide, (240, 135), (720, 480)),
+                                       (rotated, (180, 320), (480, 720))]:
+                with self.subTest(source=source.name):
+                    output = root / "blueprint"
+                    self.assertEqual(self.dimensions(source, output), dims)
+                    self.assertEqual([(s["start"], s["end"]) for s in self.shots(output)], [(0, 1)])
+                    rgb = subprocess.check_output(["ffmpeg", "-v", "error", "-i",
+                                                   str(output / "shots.jpg"), "-frames:v", "1",
+                                                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+                    self.assertEqual(len(rgb), 240 * 320 * 3)
+
+                    def pixel(x, y):
+                        i = (y * 240 + x) * 3
+                        return rgb[i:i + 3]
+
+                    real_width = sum(pixel(x, 160)[0] > 160 for x in range(240))
+                    real_height = sum(pixel(120, y)[0] > 160 for y in range(320))
+                    self.assertLessEqual(abs(real_width - tile[0]), 2, (real_width, tile))
+                    self.assertLessEqual(abs(real_height - tile[1]), 2, (real_height, tile))
+                    if source == rotated:
+                        # The yellow left edge rotates to the bottom.
+                        self.assertGreater(pixel(120, 310)[1], 160)
+                        self.assertLess(pixel(120, 10)[1], 40)
 
     def test_multitrack_geometry_cuts_and_thumbnails_use_first_video(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -137,6 +165,17 @@ class MeasureTests(unittest.TestCase):
                              [(0, 1), (1, 2)])
             self.assertGreater(min(self.cell(output, 1)), 220)
             self.assertLess(max(self.cell(output, 2)), 30)
+
+    def rotate_video(self, source, tagged, angle):
+        command = ["ffmpeg", "-v", "error", "-display_rotation", str(angle),
+                   "-i", str(source), "-c", "copy", str(tagged)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            if "Unrecognized option" not in result.stderr:
+                self.fail(result.stderr)
+            # Older FFmpeg releases wrote the display matrix via rotate metadata.
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(source), "-c", "copy",
+                            "-metadata:s:v:0", f"rotate={angle}", str(tagged)], check=True)
 
     @classmethod
     def dimensions(cls, source, output):

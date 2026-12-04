@@ -72,7 +72,11 @@ def main():
         select = "+".join(["eq(n,0)", *(f"eq(pts,{pts})" for pts in cut_pts)])
         filters = os.path.join(thumbs, "frames.filter")
         with open(filters, "w", encoding="ascii") as f:
-            f.write(f"select='{select}',scale=240:320:force_original_aspect_ratio=decrease,"
+            # Fit the post-rotation display aspect before padding a square-pixel JPEG.
+            # Round to even dimensions for chroma subsampling (works before reset_sar).
+            f.write(f"select='{select}',"
+                    "scale=w='max(2,2*round(min(240,320*dar)/2))':"
+                    "h='max(2,2*round(min(320,240/dar)/2))',setsar=1,"
                     "pad=240:320:(ow-iw)/2:(oh-ih)/2")
         run(["ffmpeg", "-v", "error", "-y", "-i", src, "-map", video_map,
              "-filter_script:v", filters, "-vsync", "0", "-frames:v", str(len(shots)),
